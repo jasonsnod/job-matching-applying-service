@@ -3,7 +3,7 @@
 _Last updated: 2026-12-17. Source of truth was the claude.ai project "Resume Auromation"; this repo copy is now the working version. As of 2026-12-03 all files sit directly at the repo root (`job-matching-applying-service/`), no longer under `job-search-service/`._
 
 ## Where we stopped (2026-12-17)
-- **Phase:** design for Phase 1 is complete; ready to build. No application code yet, nothing committed, repo not yet on GitHub.
+- **Phase:** design for Phase 1 is complete; ready to build. No application code yet.
 - **Decided:** D1–D33 (table below). The Data model draft has been reviewed.
 - **Pick up with:** stage 1 in [build-order.md](build-order.md).
 - **Waiting on Jason (not blocking the first build steps):** the `titles` map (D25) and the digest Figma design (D27).
@@ -19,7 +19,7 @@ A personal service that finds open roles fitting Jason's four resume variants an
 | D2 | No post-submission tracking (only an "applied" flag so jobs aren't re-suggested) | Decided |
 | D3 | Pure utility: functionally optimal, cheap stack | Decided |
 | D4 | Runs on GCP (new project, to be set up) | Decided |
-| D5 | Locations: Ohio south of I-70, Columbus metro, Pittsburgh metro, US remote | Decided |
+| D5 | Locations: Ohio south of I-70, Columbus metro, Cincinnati metro, Dayton metro, Athens OH county, Pittsburgh metro, US remote | Decided |
 | D6 | Industries: creative tech, energy, politics. _Amended by D23/D24/D31: industry is a hard gate, political-lean scoring is dropped, and clean/other energy are merged_ | Decided |
 | D7 | Pay: **hard gate if the posted pay is clearly under $100K**; otherwise a ranking factor. Seniority is a ranking factor only | Decided |
 | D8 | Apply automation: autofill, Jason clicks submit | Decided |
@@ -32,7 +32,7 @@ A personal service that finds open roles fitting Jason's four resume variants an
 | D15 | One daily Cloud Scheduler trigger runs a single `pipeline` Cloud Run job: ingest → pre-filter → enrich → rank → digest. **LLM steps use direct (synchronous) API calls, not the Batch API**, so a job found in a run can appear in that run's digest. _Amended 2026-12-17: batching would have delayed jobs at new companies by about three days (tag → enrich → rerank, one run each) to save roughly $6/month_ | Decided |
 | D16 | **Company universe, not a hand-picked limit.** Discover as many companies as possible (see Company discovery) and check all their boards; the free pre-filter decides relevance. The hand-picked seed list only boosts ranking | Decided |
 | D17 | **Out of scope:** companies with no posted roles (the "hidden job market"), outreach watchlists, and any outreach. The service only finds roles that are actually posted somewhere | Decided |
-| D18 | Large enterprise ATSs (Workday, iCIMS, Taleo, SuccessFactors…), including big Columbus/Pittsburgh employers: **best-effort only**, no dedicated connectors beyond what's cheap | Decided |
+| D18 | Large enterprise ATSs (Workday, iCIMS, Taleo, SuccessFactors…), including big Columbus/Cincinnati/Pittsburgh employers: **best-effort only**, no dedicated connectors beyond what's cheap | Decided |
 | D19 | **Personal documents live in a private GCS bucket**, never in git: original resumes, the profile YAMLs (D20), and the Phase 3 Q&A bank. Services read them from GCS at runtime. The GitHub repo is private; the preferences YAML (no contact details) stays in the repo | Decided |
 | D20 | **Profiles are YAML**, one per resume variant, produced once by the LLM from the original resume and then reviewed/edited by Jason. **The original PDFs are the master copy**; the YAML is used only for matching and is never rendered back into a resume | Decided |
 | D21 | **Database is private-IP only, IAM database auth, no passwords** (keeps the Data access design). Requires Terraform changes (see Data access). Accepted tradeoff: no direct database access from a laptop; migrations run as a Cloud Run job, ad hoc queries via the console or dashboard | Decided |
@@ -40,10 +40,10 @@ A personal service that finds open roles fitting Jason's four resume variants an
 | D23 | **Industry is a hard gate.** Only companies in a preferred industry (creative tech, energy, politics; list kept in the preferences YAML) are considered. Within those, each industry's weight adds to the score (all equal for now, D31). Dealbreakers are otherwise only the existing hard gates plus the company ignore list. **Unknown industry is kept** and flagged; Jason either assigns it a preferred industry (`industry_source = manual`) or ignores the company (D28) | Decided |
 | D24 | **No political-lean judgment by the service.** Political companies (any lean) are shown like any other. Jason researches them himself; any company he rejects goes on the **company ignore list** and is never suggested again. Removes political tags, curated political lists and manual tag confirmation | Decided |
 | D25 | **Title rules are a map in the preferences YAML**, `resume variant → list of title keywords`, filled in and extended by Jason over time | Decided |
-| D26 | **Location weights:** Columbus and Pittsburgh weighted equally | Decided |
+| D26 | **Location weights:** Columbus, Cincinnati and Pittsburgh weighted equally | Decided |
 | D27 | **Digest layout** follows a Figma design Jason will provide | Decided |
 | D28 | **Company review actions:** for a flagged company (unknown industry, or any company Jason looks into), Jason either assigns an industry or ignores it. Ignored companies go on the single **ignore list** (same list as D24). Phase 1: done by editing `company_industry` / `company_ignore` in the preferences YAML; Phase 2: dashboard buttons write to the DB | Decided |
-| D29 | **Location weights:** Columbus, Pittsburgh, Ohio south of I-70 and US remote all weighted equally (extends D26) | Decided |
+| D29 | **Location weights:** Columbus, Cincinnati, Pittsburgh, Ohio south of I-70 and US remote all weighted equally (extends D26) | Decided |
 | D30 | **No seniority titles are dropped by the pre-filter** (keeps D7): junior and principal/staff get a soft ranking penalty. Only `title_exclude` drops titles (e.g. intern) | Decided |
 | D31 | **Three industries, each with a written definition** in the preferences YAML that the LLM uses when tagging: **creative tech**, **energy** (clean and other energy merged; no clean preference), **politics** (incl. politics-focused news organizations such as The Bulwark, Politico, The Atlantic). All weighted equally for now | Decided |
 | D32 | **LLM model per step:** Haiku 5.5 for company tagging, job enrichment and custom careers pages; Sonnet 5.5 for rerank; Opus 5.5 for resume parsing and Phase 3 apply assist (see LLM models) | Decided |
@@ -76,6 +76,7 @@ A personal service that finds open roles fitting Jason's four resume variants an
       description: Campaigns, political tech and data firms, advocacy groups, civic tech, polling, and news organizations focused on politics (e.g. The Bulwark, Politico, The Atlantic). Any political lean.
   locations:         # D26, D29: all equal
     columbus: 1.0
+    cincinnati: 1.0
     pittsburgh: 1.0
     ohio_south_i70: 1.0
     us_remote: 1.0
@@ -117,7 +118,7 @@ Exact sources to be verified during the build.
 - **Industry gate before job enrichment (D23):** company classification happens first; jobs at companies outside the preferred industries are dropped before any per-job LLM call. This is the biggest LLM saving in the design.
 
 ### 3. Ingest
-- Normalize to a canonical `job` schema; dedupe on (company, normalized title, location) plus a description near-duplicate hash.
+- Normalize to a canonical `job` schema; dedupe on company, normalized title, location, and a description near-duplicate hash.
 - Track `first_seen` / `last_seen` and mark jobs closed when they drop off the source.
 
 ### 4. Pre-filter (free, no LLM)
