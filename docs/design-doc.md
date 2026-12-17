@@ -1,12 +1,12 @@
-# Job Search Service — Design Doc (v0.6)
+# Job Search Service — Design Doc (v0.7)
 
-_Last updated: 2026-12-08. Source of truth was the claude.ai project "Resume Auromation"; this repo copy is now the working version. As of 2026-12-03 all files sit directly at the repo root (`job-matching-applying-service/`), no longer under `job-search-service/`._
+_Last updated: 2026-12-17. Source of truth was the claude.ai project "Resume Auromation"; this repo copy is now the working version. As of 2026-12-03 all files sit directly at the repo root (`job-matching-applying-service/`), no longer under `job-search-service/`._
 
-## Where we stopped (2026-12-08)
-- **Phase:** design. No application code yet, nothing committed, repo not yet on GitHub.
-- **Decided:** D1–D31 (table below). The Data model draft has been reviewed.
-- **Pick up with:** the LLM-model-per-step design session (Open design questions #1).
-- **Waiting on Jason (not blocking):** the `titles` map (D25) and the digest Figma design (D27).
+## Where we stopped (2026-12-17)
+- **Phase:** design for Phase 1 is complete; ready to build. No application code yet, nothing committed, repo not yet on GitHub.
+- **Decided:** D1–D33 (table below). The Data model draft has been reviewed.
+- **Pick up with:** stage 1 in [build-order.md](build-order.md).
+- **Waiting on Jason (not blocking the first build steps):** the `titles` map (D25) and the digest Figma design (D27).
 - **Known gap between doc and code:** `infra/terraform/sql.tf` still has a public IP and a password user; D21 requires replacing it (see Data access).
 
 ## Goal
@@ -29,13 +29,14 @@ A personal service that finds open roles fitting Jason's four resume variants an
 | D12 | LLM via the Anthropic API directly (not Vertex), so the Anthropic Console spend limit acts as a hard cap | Decided |
 | D13 | Python 3.12 for the pipeline and the dashboard API, sharing one package that owns all database access (see Data access). TypeScript only for the Phase 3 browser extension, which talks to the dashboard API, never to the DB. Dashboard UI starts server-rendered (HTMX) | Decided |
 | D14 | Daily digest sent via the Gmail API from Jason's own account (same OAuth setup as Phase 2 alert ingestion). The OAuth app is set to **"In production" without Google verification**: an app left in "Testing" gets refresh tokens that expire every 7 days. Jason clicks past the "unverified app" warning once. To confirm early: that this works for the restricted `gmail.readonly` permission Phase 2 needs | Decided |
-| D15 | One daily Cloud Scheduler trigger runs a single `pipeline` Cloud Run job: ingest → pre-filter → enrich → rank → digest. Enrichment Batch API results sent on one run are collected on the next | Decided |
+| D15 | One daily Cloud Scheduler trigger runs a single `pipeline` Cloud Run job: ingest → pre-filter → enrich → rank → digest. **LLM steps use direct (synchronous) API calls, not the Batch API**, so a job found in a run can appear in that run's digest. _Amended 2026-12-17: batching would have delayed jobs at new companies by about three days (tag → enrich → rerank, one run each) to save roughly $6/month_ | Decided |
 | D16 | **Company universe, not a hand-picked limit.** Discover as many companies as possible (see Company discovery) and check all their boards; the free pre-filter decides relevance. The hand-picked seed list only boosts ranking | Decided |
 | D17 | **Out of scope:** companies with no posted roles (the "hidden job market"), outreach watchlists, and any outreach. The service only finds roles that are actually posted somewhere | Decided |
 | D18 | Large enterprise ATSs (Workday, iCIMS, Taleo, SuccessFactors…), including big Columbus/Pittsburgh employers: **best-effort only**, no dedicated connectors beyond what's cheap | Decided |
 | D19 | **Personal documents live in a private GCS bucket**, never in git: original resumes, the profile YAMLs (D20), and the Phase 3 Q&A bank. Services read them from GCS at runtime. The GitHub repo is private; the preferences YAML (no contact details) stays in the repo | Decided |
 | D20 | **Profiles are YAML**, one per resume variant, produced once by the LLM from the original resume and then reviewed/edited by Jason. **The original PDFs are the master copy**; the YAML is used only for matching and is never rendered back into a resume | Decided |
 | D21 | **Database is private-IP only, IAM database auth, no passwords** (keeps the Data access design). Requires Terraform changes (see Data access). Accepted tradeoff: no direct database access from a laptop; migrations run as a Cloud Run job, ad hoc queries via the console or dashboard | Decided |
+| D22 | **Observability:** a Cloud Monitoring alert on job failure or a missed run, a health footer in every digest, and flagging of sources that suddenly return zero postings (see Observability) | Decided |
 | D23 | **Industry is a hard gate.** Only companies in a preferred industry (creative tech, energy, politics; list kept in the preferences YAML) are considered. Within those, each industry's weight adds to the score (all equal for now, D31). Dealbreakers are otherwise only the existing hard gates plus the company ignore list. **Unknown industry is kept** and flagged; Jason either assigns it a preferred industry (`industry_source = manual`) or ignores the company (D28) | Decided |
 | D24 | **No political-lean judgment by the service.** Political companies (any lean) are shown like any other. Jason researches them himself; any company he rejects goes on the **company ignore list** and is never suggested again. Removes political tags, curated political lists and manual tag confirmation | Decided |
 | D25 | **Title rules are a map in the preferences YAML**, `resume variant → list of title keywords`, filled in and extended by Jason over time | Decided |
@@ -45,8 +46,8 @@ A personal service that finds open roles fitting Jason's four resume variants an
 | D29 | **Location weights:** Columbus, Pittsburgh, Ohio south of I-70 and US remote all weighted equally (extends D26) | Decided |
 | D30 | **No seniority titles are dropped by the pre-filter** (keeps D7): junior and principal/staff get a soft ranking penalty. Only `title_exclude` drops titles (e.g. intern) | Decided |
 | D31 | **Three industries, each with a written definition** in the preferences YAML that the LLM uses when tagging: **creative tech**, **energy** (clean and other energy merged; no clean preference), **politics** (incl. politics-focused news organizations such as The Bulwark, Politico, The Atlantic). All weighted equally for now | Decided |
-
-| D22 | **Observability:** a Cloud Monitoring alert on job failure or a missed run, a health footer in every digest, and flagging of sources that suddenly return zero postings (see Observability) | Decided |
+| D32 | **LLM model per step:** Haiku 5.5 for company tagging, job enrichment and custom careers pages; Sonnet 5.5 for rerank; Opus 5.5 for resume parsing and Phase 3 apply assist (see LLM models) | Decided |
+| D33 | **Rerank cap: 20 jobs per day**, taken in cheap-score order. Jobs past the cap keep their cheap score and compete again the next day | Decided |
 
 ## Pipeline
 `Profile → Sources → Ingest → Pre-filter → Enrich → Rank → Review → Apply assist`
@@ -131,7 +132,7 @@ This is the main cost control, so it runs before any LLM call.
 - Only for postings that survive the pre-filter. Each posting is enriched once and cached.
 - Extract: required/preferred skills, years of experience, seniority, pay range, remote policy (incl. US-state restrictions), location(s), sponsorship.
 - Company-level classification (industry, sub-industry) runs earlier, as part of the pre-filter (D23). No political tagging (D24).
-- Run through the Batch API with a cheap model plus prompt caching. Nothing here is time-sensitive.
+- Haiku 5.5 with direct calls and prompt caching (D15, D32).
 
 ### 6. Rank (D1, D7, D11)
 Only true impossibilities are hard gates. Everything else is a weighted score.
@@ -154,7 +155,7 @@ Only true impossibilities are hard gates. Everything else is a weighted score.
 | Freshness | Newer postings rank higher | 5 |
 
 - Each job shows its score breakdown, best-fit resume variant, a 2–3 sentence rationale, and gaps.
-- LLM rerank runs only on **newly eligible** jobs that land in the top N by cheap score, not the whole backlog every day.
+- LLM rerank runs only on **newly eligible** jobs that land in the top 20 by cheap score each day (D33), not the whole backlog. It uses Sonnet 5.5 (D32).
 - Feedback (apply / skip / "never this company" / "more like this") adjusts weights and company priors over time.
 - Results are presented as a ranked list. Bands like "Top picks / Worth a look / Long shots" are display only, never filters.
 
@@ -174,6 +175,22 @@ Geocode each posting location to lat/lon (free US Census geocoder, cached per lo
 - **Open (Phase 3):** the masters are PDFs (D20), which can't be cleanly edited. Tailoring therefore either (a) produces suggested edits that Jason applies in the file the PDF was made from, or (b) is dropped in favor of uploading the matching variant unchanged plus a tailored cover letter. Decide before Phase 3.
 - Browser-extension autofill for Greenhouse/Lever/Ashby forms (others best-effort). **Jason reviews and clicks submit. The service never submits.**
 - Mark the job `applied`. No tracking after submission.
+
+## LLM models (D32)
+| Step | Model | Est. $/month |
+|---|---|---|
+| Company industry tagging | Haiku 5.5 (`claude-haiku-5-5`) | ~$0.30 |
+| Job enrichment | Haiku 5.5 | ~$2 |
+| Custom careers pages (Tier 1b fallback) | Haiku 5.5 | ~$1 |
+| Rerank, rationale and gaps | Sonnet 5.5 (`claude-sonnet-5-5`) | ~$10 |
+| Resume → profile YAML | Opus 5.5 (`claude-opus-5-5`) | ~$0.40 once |
+| Cover letters, screening answers (Phase 3) | Opus 5.5 | ~$6 |
+
+- **Total:** ~$13/month in Phase 1, ~$19 with Phase 3, against the $30 cap.
+- **Volume assumptions (guesses; replace with real ledger data after the first weeks):** 100 jobs enriched/day, 20 reranked/day, 500 changed custom pages/month, 1,000 new companies/month, 40 applications/month.
+- **Prices used (per million tokens, input / output, checked 2026-12-17):** Haiku 5.5 $0.10 / $0.50 for prompts up to 100K tokens (5x that above); Sonnet 5.5 $2 / $10; Opus 5.5 $4 / $20.
+- **Rerank check:** compare Sonnet and Opus on a sample of real jobs early on. Opus for every rerank would be ~$19/month, bringing the total to ~$28, too close to the cap.
+- Model IDs live in configuration, so a step can change model without a code change.
 
 ## Data access (D13)
 - **One shared package (`jobsvc.db`)** holds the typed models and a repository layer. No raw SQL outside it. Schema changes go through Alembic migrations.
@@ -222,8 +239,7 @@ Postgres 16 + pgvector. All tables have `created_at` / `updated_at`. Personal do
 **Operations**
 | Table | Purpose | Key columns |
 |---|---|---|
-| `llm_batch` | Batch API requests sent on one run and collected on the next (D15) | `anthropic_batch_id`, `kind` (enrich / rerank / company_classify / profile_parse), `status`, `request_count`, `submitted_at`, `ended_at` |
-| `llm_spend_ledger` | Every LLM charge; month-to-date sum enforces the $30 cap (D9) | `at`, `purpose`, `model`, `llm_batch_id`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd` |
+| `llm_spend_ledger` | Every LLM charge; month-to-date sum enforces the $30 cap (D9) | `at`, `purpose`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd` |
 | `pipeline_run` | One row per run; feeds the health footer and alerts (D22) | `mode` (daily / weekly), `started_at`, `finished_at`, `status`, `stats` (jsonb: per-connector counts, enriched, spend) |
 | `digest` | What was emailed, so the next digest can mark "new since last time" | `sent_at`, `job_ids[]`, `gmail_message_id` |
 
@@ -265,14 +281,14 @@ Bootstrap order: create project + billing → budget alert → Terraform state b
 | Headroom | ~$15 | Paid aggregators (e.g. JSearch) only if there's room |
 
 - The GCP budget only sees GCP spend (Anthropic and paid aggregators bill separately), so it is set to the GCP bucket, **$15**, not the $60 total. Alerts at 50%, 90%, 100% actual and 100% forecasted. These **alert only**; they don't stop spend.
-- The first-run backlog read (~$10–25 LLM) counts against the $30 LLM cap. If needed, spread it over the first week via the ledger.
+- The first-run backlog (~$6 LLM once, assuming 10,000 companies and 3,000 jobs) counts against the $30 LLM cap.
 
 ## Cost estimate (rough, Dec 2026)
 | Item | Est. $/month | Notes |
 |---|---|---|
-| LLM: enrichment | $5–20 | Biggest driver. Scales with new postings/day that survive the pre-filter. Cheap model + Batch API + caching |
-| LLM: rerank (top N new/day) | $5–10 | Mid-tier model, batched |
-| LLM: apply assist | $1–5 | Scales with applications/month |
+| LLM: tagging, enrichment, custom pages | ~$3–4 | Haiku 5.5. Scales with new postings/day that survive the pre-filter |
+| LLM: rerank (max 20/day) | ~$10 | Sonnet 5.5. Biggest LLM cost, bounded by the cap (D33) |
+| LLM: apply assist (Phase 3) | ~$6 | Opus 5.5. Scales with applications/month (40 assumed) |
 | Cloud SQL (smallest tier) | ~$8–12 | Largest fixed cost; always-on |
 | Cloud Run, Scheduler, Secret Manager, Artifact Registry | ~$0–3 | Mostly within free tiers at this scale |
 | Geocoding, Tier 1 ATS APIs, Adzuna | ~$0 | Free / cached |
@@ -286,20 +302,13 @@ New GCP accounts get free trial credits, which should cover the first months of 
 3. Apply assist: tailoring, Q&A bank, autofill extension.
 
 ## Open design questions
-1. **LLM model per step** (company classification, enrichment, rerank, profile parse, apply assist), checked against current pricing and the $30 cap. **This is the next design session.** Everything it depends on is now decided.
-2. Phase 2: dashboard sign-in (Cloud Run built-in IAP if it works without a load balancer, otherwise app-level Google sign-in).
-3. Phase 3: tailoring with PDF masters (see Apply assist).
+1. Phase 2: dashboard sign-in (Cloud Run built-in IAP if it works without a load balancer, otherwise app-level Google sign-in).
+2. Phase 3: tailoring with PDF masters (see Apply assist).
 
-## Next steps (once design is done)
+## Next steps
 **Jason:**
 - Fill in the `titles` map (D25).
 - Provide the digest Figma design (D27).
 - Run bootstrap + first terraform apply; set GitHub variables; set the Anthropic spend limit ($30).
 
-**Build:**
-- Terraform: private-IP Cloud SQL + IAM DB users (D21), personal-docs bucket (D19), alert policies (D22).
-- Python package skeleton; Postgres schema + first Alembic migration from the Data model; `migrate` Cloud Run job.
-- Greenhouse/Lever/Ashby connectors.
-- Verify the company discovery sources and prototype the Common Crawl ATS URL enumeration.
-- Build the seed company list per industry; it is a ranking boost (D16).
-- First `pipeline` Cloud Run job + Scheduler + image build workflow.
+**Build:** see [build-order.md](build-order.md).

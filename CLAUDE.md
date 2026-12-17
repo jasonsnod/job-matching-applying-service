@@ -1,6 +1,6 @@
 # Project context for Claude
 
-Personal job-search service for Jason. Read `docs/design-doc.md` first: it holds every decision made so far (D1–D31) and the next steps.
+Personal job-search service for Jason. Read `docs/design-doc.md` first: it holds every decision made so far (D1–D33) and the next steps.
 
 Key constraints:
 - Pure utility: keep the stack boring and cheap. Budget is $60/month total ($30 LLM cap, ~$15 GCP, ~$15 headroom).

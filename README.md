@@ -46,6 +46,7 @@ Everything lives at the repo root (it was previously nested under `job-search-se
 ```
 docs/
   design-doc.md           decisions and architecture (source of truth)
+  build-order.md          broad build stages and what each needs
 infra/
   bootstrap.sh            one-time project + billing + budget + state bucket
   terraform/              APIs, WIF, service accounts, Artifact Registry, Cloud SQL, secrets
